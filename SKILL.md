@@ -1,6 +1,7 @@
 ---
 name: index-tts2-skills
-description: 'Generate speech audio locally through a running IndexTTS2 WebUI by calling its backend /gen_single endpoint with gradio_client, reusing the already-loaded TTS model (no second model load, no double VRAM). Use this skill when the user wants to synthesize voice or 口播 narration, clone a saved preset voice such as "Hai", or automate IndexTTS2 text-to-speech on this machine.'
+version: "1.0.1"
+description: 'Generate speech audio locally through a running IndexTTS2 WebUI by calling its backend /gen_single endpoint with gradio_client, reusing the already-loaded TTS model (no second model load, no double VRAM). Use when the user wants to synthesize speech / 口播 narration locally, clone a saved preset voice (e.g. "Hai"), or automate IndexTTS2 TTS on this machine.'
 agent_created: true
 ---
 
@@ -42,6 +43,8 @@ user's `Hai` preset.
    returns the wav path (`OUTPUT:{path}`).
 4. **Deliver the file.** If `--output` is given, the script copies the wav there;
    otherwise report the path under `outputs/spk_{timestamp}.wav`.
+
+**✅ 完成判据**：脚本打印 `OUTPUT:{绝对路径}` 且目标 wav 文件**存在** = 生成成功；缺 `OUTPUT:` 行或文件不存在 = 失败，需看 `[index-tts2]` 进度行与报错（常见：WebUI 未起、preset 名错、emo 参数非法）。
 
 ## Using the bundled script
 
