@@ -1,5 +1,7 @@
 ---
 name: index-tts2-skills
+slug: index-tts2-skills
+displayName: "IndexTTS2 本地语音合成"
 version: "1.0.1"
 description: 'Generate speech audio locally through a running IndexTTS2 WebUI by calling its backend /gen_single endpoint with gradio_client, reusing the already-loaded TTS model (no second model load, no double VRAM). Use when the user wants to synthesize speech / 口播 narration locally, clone a saved preset voice (e.g. "Hai"), or automate IndexTTS2 TTS on this machine.'
 agent_created: true
