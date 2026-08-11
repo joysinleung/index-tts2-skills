@@ -1,0 +1,8 @@
+{
+  "_comment": "发音词典（吸收自 rnskill tts-skill）。tts 字段为 IndexTTS2 应使用的中文/英文原 token；forbidden_tts 为禁止的音译。脚本扫描文案，命中 forbidden_tts 会自动替换为 tts 并告警，防止克隆声纹念错专名。",
+  "Codex":  { "tts": "Codex",  "forbidden_tts": ["扣代克斯", "扣戴克斯", "扣德克斯"] },
+  "Claude": { "tts": "Claude", "forbidden_tts": ["克劳德"] },
+  "GPT":    { "tts": "GPT",    "forbidden_tts": ["吉普提", "吉普蒂"] },
+  "GitHub": { "tts": "GitHub", "forbidden_tts": ["吉特哈布", "基特哈布"] },
+  "OpenAI": { "tts": "OpenAI", "forbidden_tts": ["欧朋艾", "openhair"] }
+}

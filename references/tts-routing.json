@@ -1,0 +1,13 @@
+{
+  "_comment": "本地 IndexTTS2 语音产线治理配置（吸收自 rnskill tts-skill）。首次跑 --verify-ref 会自动把参考 WAV 的 SHA-256 写入 expected_sha256，之后任何漂移都会告警。",
+  "canonical_reference": {
+    "path": "~/Documents/index-tts-main/outputs/presets/Hai/prompt.wav",
+    "expected_sha256": "AUTO_FILL_ON_FIRST_VERIFY"
+  },
+  "default_delivery": {
+    "playback_speed": 1.12,
+    "enforce_speed": false,
+    "_note": "治理推荐 1.12x（FFmpeg atempo 保音高）。enforce_speed=false 时默认不加速（保持现状）；设为 true 或传 --speed 才生效，避免无感知改变既有产物。"
+  },
+  "pronunciation_lexicon": "references/pronunciation-lexicon.json"
+}

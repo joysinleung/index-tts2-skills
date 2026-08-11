@@ -26,6 +26,7 @@ generate_tts.py — 本地 IndexTTS2 语音生成（复用已加载模型的 Web
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -195,8 +196,82 @@ def duration(path):
         return None
 
 
+def sha256_of(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return None
+
+
+def load_lexicon(path):
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {k: v for k, v in data.items() if isinstance(v, dict)}
+    except Exception:
+        return {}
+
+
+def apply_lexicon(text, lexicon, logfn):
+    """把文案里的 forbidden_tts 自动纠正为规范 tts token，返回 (新文案, 命中列表)。"""
+    new_text = text
+    hits = []
+    for term, info in lexicon.items():
+        canonical = info.get("tts", term)
+        for bad in info.get("forbidden_tts", []):
+            if bad in new_text:
+                new_text = new_text.replace(bad, canonical)
+                hits.append((bad, canonical))
+    if hits:
+        for bad, good in hits:
+            logfn(f"lexicon: 纠正发音 '{bad}' -> '{good}'", err=True)
+    return new_text, hits
+
+
+def speed_wav(src, dst, speed, logfn):
+    """用 FFmpeg atempo 调速（保音高），speed!=1.0 才处理。"""
+    if speed is None or abs(speed - 1.0) < 1e-6:
+        if dst != src:
+            shutil.copy2(src, dst)
+        return dst
+    # atempo 单段上限 2.0/下限 0.5，超出需链式
+    chain = []
+    rem = speed
+    while rem > 2.0:
+        chain.append(2.0); rem /= 2.0
+    while rem < 0.5:
+        chain.append(0.5); rem *= 2.0
+    chain.append(round(rem, 4))
+    filt = ",".join(f"atempo={c}" for c in chain)
+    cmd = ["ffmpeg", "-y", "-i", src, "-filter:a", filt, "-ar", "48000", "-c:a", "pcm_s16le", dst]
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        logfn(f"playback_speed={speed} 应用 (atempo 链: {filt})")
+        return dst
+    except Exception as e:
+        logfn(f"WARN: 调速失败 ({e})，保留原速", err=True)
+        if dst != src:
+            shutil.copy2(src, dst)
+        return dst
+
+
+def write_manifest(path, **kw):
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(kw, fh, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
+
+
 def main():
-    p = argparse.ArgumentParser(description="Local IndexTTS2 TTS via gradio_client")
+    p = argparse.ArgumentParser(description="Local IndexTTS2 TTS via gradio_client（含治理：参考WAV校验/调速/发音词典/清单）")
     p.add_argument("--text", required=True, help="口播文案")
     p.add_argument("--preset", default="Hai", help="预设名（outputs/presets/{name}）")
     p.add_argument("--project", default=os.path.expanduser("~/Documents/index-tts-main"))
@@ -208,11 +283,60 @@ def main():
     p.add_argument("--target-seconds", type=float, default=None,
                    help="仅打印建议字数，不裁切文案")
     p.add_argument("--no-auto-start", action="store_true")
+    # ---- 治理能力（v2，吸收 rnskill tts-skill） ----
+    p.add_argument("--speed", type=float, default=None,
+                   help="播放速度（FFmpeg atempo 保音高）。不填则读 tts-routing.json 的 enforce_speed")
+    p.add_argument("--verify-ref", action="store_true",
+                   help="计算并比对 canonical 参考 WAV 的 SHA-256，漂移则告警（防克隆漂移）")
+    p.add_argument("--manifest", default=None,
+                   help="voice_manifest.json 输出路径（默认 <output>.manifest.json）；--no-manifest 关闭")
+    p.add_argument("--no-manifest", action="store_true", help="不写 voice_manifest.json")
+    p.add_argument("--lexicon", default=None,
+                   help="发音词典 JSON（默认 references/pronunciation-lexicon.json）；--no-lexicon 关闭")
+    p.add_argument("--no-lexicon", action="store_true", help="不做发音词典纠正")
+    p.add_argument("--config", default=None, help="tts-routing.json 路径（默认脚本目录 references/tts-routing.json）")
     args = p.parse_args()
 
     if args.target_seconds:
         n = int(args.target_seconds * 4.5)  # 中文约 4.5 字/秒
         log(f"建议文案字数 ≈ {n} 字（按 ~4.5 字/秒，目标 {args.target_seconds}s）")
+
+    # 读取治理配置
+    cfg = {}
+    cfg_path = args.config
+    if cfg_path is None:
+        cand = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "references", "tts-routing.json")
+        cand = os.path.abspath(cand)
+        cfg_path = cand if os.path.exists(cand) else None
+    if cfg_path and os.path.exists(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as fh:
+                cfg = json.load(fh)
+        except Exception:
+            cfg = {}
+
+    # 解析播放速度
+    speed = args.speed
+    if speed is None:
+        dd = cfg.get("default_delivery", {})
+        if dd.get("enforce_speed"):
+            speed = float(dd.get("playback_speed", 1.0))
+
+    # 解析发音词典
+    lexicon = {}
+    if not args.no_lexicon:
+        lex_path = args.lexicon
+        if lex_path is None:
+            lp = cfg.get("pronunciation_lexicon")
+            if lp:
+                lex_path = os.path.join(os.path.dirname(os.path.abspath(cfg_path or ".")),
+                                        "..", lp) if cfg_path else None
+                lex_path = os.path.abspath(lex_path) if lex_path else None
+        if lex_path and os.path.exists(lex_path):
+            lexicon = load_lexicon(lex_path)
+            if lexicon:
+                log(f"发音词典已加载: {lex_path}（{len(lexicon)} 词条）")
 
     project = os.path.abspath(os.path.expanduser(args.project))
     ensure_webui(project, args.host, args.port, not args.no_auto_start)
@@ -223,6 +347,28 @@ def main():
         sys.exit(1)
     log(f"preset '{args.preset}' -> prompt_audio = {preset['prompt_audio']}")
 
+    # 参考 WAV 校验（防漂移）
+    ref_sha = None
+    if args.verify_ref:
+        ref_sha = sha256_of(preset["prompt_audio"])
+        expected = cfg.get("canonical_reference", {}).get("expected_sha256")
+        if ref_sha and expected and expected != "AUTO_FILL_ON_FIRST_VERIFY":
+            if ref_sha != expected:
+                log(f"WARN: 参考 WAV SHA-256 漂移！当前={ref_sha[:16]}… 期望={expected[:16]}… "
+                    f"——声纹参考已被改动，克隆可能漂移，请核对。", err=True)
+            else:
+                log(f"参考 WAV SHA-256 校验通过: {ref_sha[:16]}…")
+        elif ref_sha:
+            log(f"参考 WAV SHA-256 = {ref_sha}（首次记录；建议写入 tts-routing.json expected_sha256 以启用漂移比对）")
+
+    # 发音词典纠正（在送 TTS 前）
+    text = args.text
+    lex_hits = []
+    if lexicon:
+        text, lex_hits = apply_lexicon(text, lexicon, log)
+        if lex_hits:
+            log(f"文案已按发音词典纠正 {len(lex_hits)} 处")
+
     try:
         from gradio_client import Client
     except ImportError:
@@ -230,7 +376,7 @@ def main():
         sys.exit(1)
 
     client = Client(f"http://{args.host}:{args.port}")
-    kwargs = build_kwargs(client, args.text, preset["prompt_audio"],
+    kwargs = build_kwargs(client, text, preset["prompt_audio"],
                           args.emo_mode, args.emo_weight)
     log(f"calling /gen_single (emo_control_method={kwargs.get('emo_control_method')!r}) ...")
     result = client.predict(api_name="/gen_single", **kwargs)
@@ -240,14 +386,42 @@ def main():
         sys.exit(1)
     log(f"generated: {out} ({duration(out)}s)")
 
+    final_out = out
     if args.output:
         dst = os.path.abspath(os.path.expanduser(args.output))
         os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
         shutil.copy2(out, dst)
-        out = dst
-        log(f"copied to: {out} ({duration(out)}s)")
+        final_out = dst
+        log(f"copied to: {dst} ({duration(dst)}s)")
 
-    print(f"OUTPUT:{out}")
+    # 播放速度（调速后另存，保留原始 final_out 作为源）
+    if speed is not None and abs(speed - 1.0) >= 1e-6:
+        sp_dir = os.path.dirname(final_out) or "."
+        sp_name = os.path.splitext(os.path.basename(final_out))[0] + f"_x{speed}.wav"
+        sp_dst = os.path.join(sp_dir, sp_name)
+        speed_wav(final_out, sp_dst, speed, log)
+        final_out = sp_dst
+
+    # 写 voice_manifest.json
+    if not args.no_manifest:
+        man_path = args.manifest
+        if man_path is None:
+            man_path = final_out + ".manifest.json"
+        man_path = os.path.abspath(os.path.expanduser(man_path))
+        write_manifest(man_path,
+            provider="IndexTTS2",
+            voice_id=args.preset,
+            model="IndexTTS2-local",
+            reference_path=os.path.abspath(preset["prompt_audio"]),
+            reference_sha256=ref_sha,
+            playback_speed=(speed if speed is not None else 1.0),
+            output=os.path.abspath(final_out),
+            used_fallback=False,
+            lexicon_hits=[f"{b}->{g}" for b, g in lex_hits],
+        )
+        log(f"voice_manifest → {man_path}")
+
+    print(f"OUTPUT:{final_out}")
 
 
 if __name__ == "__main__":

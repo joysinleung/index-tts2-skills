@@ -72,3 +72,30 @@ uv run python ~/.workbuddy/skills/index-tts2-skills/scripts/generate_tts.py \
 
 - WebUI 进程可在多次调用间保持运行；脚本会复用它。告诉用户它仍在运行，或按用户意愿关闭。
 - Apple MPS 推理比 CUDA 慢；在 Apple Silicon 上预留额外时间。
+
+## 治理模型（v2 新增，吸收自 rnskill tts-skill）
+
+把本地 TTS 当成**受控资产**而非随便调用的工具，防克隆漂移、防念错专名：
+
+### 1. 参考 WAV 校验（防漂移）
+- `--verify-ref`：计算 canonical 参考（`outputs/presets/{name}/prompt.wav`）的 SHA-256，与 `references/tts-routing.json` 的 `expected_sha256` 比对。
+- 漂移（不一致）会**告警**——说明声纹参考被改动，克隆可能累积漂移。首次跑会在日志打印 SHA-256，建议回填进配置文件启用比对。
+
+### 2. 播放速度（保音高）
+- `--speed 1.12`：FFmpeg `atempo` 链式调速（单段上限 2.0/下限 0.5，超出自动拆链），**保留音高**。治理推荐 1.12x。
+- 默认不加速（`tts-routing.json` 的 `enforce_speed:false`）；设 `true` 或显式 `--speed` 才生效，避免无感知改变既有产物。
+
+### 3. 发音词典（防念错专名）
+- `references/pronunciation-lexicon.json`：专名 → 规范 token + 禁止音译。如 `Codex` 必须保留原英文 token，禁止「扣代克斯」。
+- 默认自动加载；文案命中 `forbidden_tts` 会**自动纠正**为规范写法并告警。`--no-lexicon` 关闭。
+
+### 4. 产出清单（voice_manifest.json）
+- 默认随成片写出 `<output>.manifest.json`，含 `provider / voice_id / reference_sha256 / playback_speed / output / used_fallback:false / lexicon_hits`。这是"这条音频是否合规"的凭证，归档前先看它。
+
+```bash
+cd ~/Documents/index-tts-main
+uv run python ~/.workbuddy/skills/index-tts2-skills/scripts/generate_tts.py \
+    --text "用 Codex 和扣代克斯都试过" --preset Hai --output ./out.wav \
+    --verify-ref --speed 1.12
+# 日志会纠正「扣代克斯→Codex」、校验参考 WAV、写出 out.wav.manifest.json
+```
